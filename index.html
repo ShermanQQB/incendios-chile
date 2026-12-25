@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Incendios en combate en Chile</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#eef1ee;--card:#fff;--ink:#17231d;--mut:#55645c;--fire:#c2320c;--line:#ccd5cf}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111a16;--card:#1a2620;--ink:#e8efe9;--mut:#9fb0a6;--fire:#ff7a45;--line:#31423a}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:16px;border-bottom:4px solid var(--fire)}
+h1{margin:0 0 4px;font-size:1.4rem}
+p{margin:4px 0;color:var(--mut)}
+button{font:inherit;padding:6px 14px;cursor:pointer}
+main{display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:12px;padding:12px}
+#map{height:75vh;border-radius:8px}
+#lista{max-height:75vh;overflow:auto}
+.barra{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+input,select{font:inherit;padding:6px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+#resumen{font-size:1.1rem;font-weight:700;color:var(--ink)}
+summary{cursor:pointer}
+table{width:100%;border-collapse:collapse;font-size:.85rem;margin-top:8px}
+td,th{border-bottom:1px solid var(--line);padding:4px;text-align:left}
+.icono[data-n="1"]{color:#e0b000}.icono[data-n="2"]{color:#f07000}
+.tray{border-left:8px dashed #7b2cbf}.icono[data-t="true"]{color:#7b2cbf}
+.n1{border-left:8px solid #e0b000}.n2{border-left:8px solid #f07000}.n3{border-left:8px solid #c00000}
+dialog{width:min(560px,94vw);background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px}
+textarea{width:100%;height:55vh;font:inherit;background:var(--bg);color:var(--ink)}
+article{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px;cursor:pointer}
+h2{margin:0;font-size:1.05rem}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 0}
+dt{font-size:.8rem;color:var(--mut)}
+dd{margin:0;font-weight:700;font-size:1.2rem}
+.flecha{display:inline-block;color:var(--fire)}
+.region{margin:16px 0 8px;padding:8px 12px;background:var(--fire);color:var(--bg);border-radius:6px;font-size:1.1rem}
+.alerta{color:var(--fire);font-weight:700}
+.icono{font-size:30px;line-height:30px;color:#c2320c;text-shadow:0 0 3px #fff,0 0 3px #fff;text-align:center}
+@media(max-width:750px){main{grid-template-columns:1fr}#map{height:50vh}#lista{max-height:none}}
+</style>
+</head>
+<body>
+<header>
+<h1>Incendios en combate y en trayecto en Chile</h1>
+<p id="estado" role="status">Cargando datos…</p>
+<p id="resumen"></p>
+<div class="barra">
+<input id="buscar" type="search" placeholder="Buscar nombre o comuna" aria-label="Buscar nombre o comuna">
+<select id="freg" aria-label="Región"><option value="">Todas las regiones</option></select>
+<select id="ftam" aria-label="Tamaño"><option value="0">Cualquier tamaño</option><option value="10">10 ha o más</option><option value="200">200 ha o más</option></select>
+<button id="cerca">Cerca de mí</button><button id="tema">Modo claro/oscuro</button><button id="general">Resumen general</button><button id="btn">Actualizar ahora</button>
+</div>
+<p>Severidad (criterio propio, no es alerta oficial): amarillo baja, naranjo media, rojo alta, según hectáreas, viento y humedad. El abanico muestra hacia dónde sopla el viento, no por dónde avanzará el fuego. <a href="https://senapred.cl/informate/alertas">Alertas y evacuaciones oficiales de SENAPRED</a>.</p>
+<p>Incendios: CONAF/GEPRIF. Clima: modelo Open-Meteo, estimado para el punto (no es una estación en el lugar). La flecha indica hacia dónde sopla el viento. El círculo rojo tiene un área igual a las hectáreas informadas, centrado en el punto del incendio; no es la forma ni el borde real. Ante una emergencia llama al 130 (CONAF) o 132 (Bomberos).</p>
+</header>
+<dialog id="dlg"><textarea id="texto" aria-label="Texto del reporte"></textarea><div class="barra"><button id="copiar">Copiar</button><button id="cerrar">Cerrar</button></div></dialog>
+<main><div id="map"></div><section id="lista"></section></main>
+<script>
+const FUEGOS="https://services5.arcgis.com/A1ELWse9bRAi2JiV/ArcGIS/rest/services/incendios_base/FeatureServer/0/query";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const PUNTOS=["norte","noreste","este","sureste","sur","suroeste","oeste","noroeste"];
+const mapa=window.L?L.map("map").setView([-36.5,-72],6):null;
+let capa;
+if(mapa){
+  const base=n=>L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/"+n+"/MapServer/tile/{z}/{y}/{x}",{attribution:"Mapa © Esri"});
+  const topo=base("World_Topo_Map").addTo(mapa);
+  L.control.layers({"Topográfico":topo,"Satélite":base("World_Imagery")},null,{collapsed:false}).addTo(mapa);
+  capa=L.layerGroup().addTo(mapa);
+}
+async function json(url){
+  const r=await fetch(url,{cache:"no-store"});
+  if(!r.ok)throw new Error("HTTP "+r.status);
+  const d=await r.json();
+  if(d.error)throw new Error(d.error.message||d.reason||"error del servicio");
+  return d;
+}
+const fecha=(ms,zona)=>ms?new Date(ms).toLocaleString("es-CL",{timeZone:zona,day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}):"sin dato";
+let edicionCapa=null;
+let encuadrado=false,ocupado=false;
+async function actualizar(){
+  if(ocupado)return;
+  ocupado=true;
+  $("estado").textContent="Actualizando…";
+  try{
+    const q=new URLSearchParams({where:"1=1",outFields:"*",orderByFields:"f_inicio DESC",resultRecordCount:1000,outSR:4326,f:"geojson"});
+    const d=await json(FUEGOS+"?"+q);
+    try{edicionCapa=(await json(FUEGOS.replace("/query","?f=json"))).editingInfo?.lastEditDate}catch(e){edicionCapa=null}
+    const fuegos=d.features.map(f=>{
+      const p=f.properties,c=f.geometry?.coordinates||[];
+      return {...p,lat:Number(p.lat||c[1]),lon:Number(p.lon||c[0])};
+    }).filter(f=>/combate|trayecto/i.test(f.estado)&&f.lat&&f.lon);
+    const norte={};
+    fuegos.forEach(f=>{f.region=f.region||"Sin región";norte[f.region]=Math.max(norte[f.region]??-90,f.lat)});
+    fuegos.sort((a,b)=>norte[b.region]-norte[a.region]||a.region.localeCompare(b.region)||b.sup_total-a.sup_total);
+    let clima=[],falloClima=false;
+    if(fuegos.length){
+      try{
+        const w=await json("https://api.open-meteo.com/v1/forecast?latitude="+fuegos.map(f=>f.lat)+"&longitude="+fuegos.map(f=>f.lon)+"&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m&forecast_hours=13&timezone=America%2FSantiago");
+        clima=[].concat(w);
+      }catch(e){falloClima=true}
+    }
+    fuegos.forEach((f,i)=>{
+      f.w=clima[i];
+      const c=f.w?.current,ha=Number(f.sup_total)||0;
+      const pts=(ha>=200?2:ha>=10?1:0)+(c&&c.wind_speed_10m>=20?1:0)+(c&&c.relative_humidity_2m<=30?1:0);
+      f.nivel=pts>=3?3:pts==2?2:1;
+    });
+    fuegos.forEach(f=>f.trayecto=/trayecto/i.test(f.estado));
+    fuegos.sort((a,b)=>a.trayecto-b.trayecto);
+    todos=fuegos;
+    const activos=fuegos.filter(f=>!f.trayecto);
+    const tot=activos.reduce((t,f)=>t+(Number(f.sup_total)||0),0);
+    const max=activos.reduce((m,f)=>!m||Number(f.sup_total)>Number(m.sup_total)?f:m,null);
+    $("resumen").textContent=(fuegos.length-activos.length)+" en trayecto. "+activos.length+" en combate, "+Math.round(tot).toLocaleString("es-CL")+" ha en total"+(max?". El más grande: "+max.nombre+" ("+Number(max.sup_total||0).toLocaleString("es-CL")+" ha)":"");
+    const sel=$("freg").value;
+    $("freg").length=1;
+    [...new Set([...fuegos.map(f=>f.region),sel].filter(Boolean))].forEach(x=>$("freg").add(new Option(x,x)));
+    $("freg").value=sel;
+    filtrar();
+    $("estado").textContent=fuegos.length+" incendio(s) en combate o en trayecto. Consultado el "+new Date().toLocaleString("es-CL",{hourCycle:"h23"})+". Se actualiza cada 5 minutos."+(falloClima?" No se pudo cargar el clima.":"");
+  }catch(e){
+    $("estado").textContent="No se pudieron cargar los incendios ("+e.message+"). Lo que ves puede estar desactualizado; revisa conaf.cl.";
+  }
+  ocupado=false;
+}
+let todos=[],yo=null,visibles=[];
+const num=n=>(Number(n)||0).toLocaleString("es-CL");
+const hacia=c=>PUNTOS[Math.round(((c.wind_direction_10m+180)%360)/45)%8];
+function reporte(f){
+  const c=f.w?.current;
+  const edit=f.EditDate||edicionCapa;
+  return [(f.trayecto?"INCENDIO ALERTADO, EN TRAYECTO: ":"INCENDIO EN COMBATE: ")+(f.nombre||"Sin nombre"),
+    "Región: "+f.region+" | Comuna: "+(f.comuna||"sin dato"),
+    "Superficie informada: "+num(f.sup_total)+" ha",
+    "Inicio: "+fecha(f.f_inicio,"UTC"),
+    (f.EditDate?"Última edición en CONAF: ":"Última edición de la base CONAF: ")+fecha(edit,"America/Santiago"),
+    "",
+    "Punto de referencia: "+f.lat.toFixed(5)+", "+f.lon.toFixed(5),
+    "Mapa: https://www.google.com/maps?q="+f.lat.toFixed(5)+","+f.lon.toFixed(5),
+    "",
+    ...(c?["Viento hacia el "+hacia(c)+": "+Math.round(c.wind_speed_10m)+" km/h",
+      "Rachas: "+Math.round(c.wind_gusts_10m)+" km/h",
+      "Temperatura: "+c.temperature_2m+" °C",
+      "Humedad relativa: "+c.relative_humidity_2m+" %"]:["Clima: sin datos"])
+  ].join("\n");
+}
+function general(){
+  return "INCENDIOS EN COMBATE Y EN TRAYECTO ("+visibles.length+")\n\n"+visibles.map(f=>{
+    const c=f.w?.current;
+    return (f.trayecto?"En trayecto":"En combate")+" | "+f.region+" | "+(f.comuna||"sin dato")+" | "+(f.nombre||"Sin nombre")+" | "+num(f.sup_total)+" ha | "+(c?"viento al "+hacia(c)+" "+Math.round(c.wind_speed_10m)+" km/h":"viento sin dato");
+  }).join("\n");
+}
+function mostrar(t){$("texto").value=t;$("copiar").textContent="Copiar";$("dlg").showModal()}
+const abiertos=new Set();
+const km=f=>{const k=Math.PI/180;return 12742*Math.asin(Math.sqrt(Math.sin((f.lat-yo[0])*k/2)**2+Math.cos(f.lat*k)*Math.cos(yo[0]*k)*Math.sin((f.lon-yo[1])*k/2)**2))};
+function filtrar(){
+  const t=$("buscar").value.toLowerCase(),reg=$("freg").value,min=Number($("ftam").value);
+  const v=todos.filter(f=>(!reg||f.region===reg)&&(Number(f.sup_total)||0)>=min&&(String(f.nombre)+" "+f.comuna).toLowerCase().includes(t));
+  if(yo)v.sort((a,b)=>a.trayecto-b.trayecto||km(a)-km(b));
+  visibles=v;
+  pintar(v);
+}
+function pronostico(w){
+  const h=w?.hourly,c=w?.current;
+  if(!h)return "";
+  let filas="",avisos=new Set();
+  for(const i of [3,6,9,12]){
+    if(!h.time[i])continue;
+    const v=h.wind_speed_10m[i],hacia=(h.wind_direction_10m[i]+180)%360;
+    const giro=Math.abs(((h.wind_direction_10m[i]-c.wind_direction_10m+540)%360)-180);
+    if(giro>=45)avisos.add("El viento cambiaría de dirección.");
+    if(v>=20&&v>c.wind_speed_10m+5)avisos.add("El viento aumentaría.");
+    filas+=`<tr><td>${h.time[i].slice(11)}</td><td>${Math.round(v)} km/h al ${PUNTOS[Math.round(hacia/45)%8]}</td><td>${h.temperature_2m[i]} °C</td><td>${h.relative_humidity_2m[i]} %</td></tr>`;
+  }
+  return `<p class="alerta">${[...avisos].join(" ")}</p><table><tr><th>Hora</th><th>Viento</th><th>Temp.</th><th>Humedad</th></tr>${filas}</table>`;
+}
+function pintar(fuegos){
+  capa?.clearLayers();
+  $("lista").innerHTML=fuegos.length?"":"<p>No hay incendios en combate o en trayecto que coincidan.</p>";
+  const puntos=[];
+  let region=null,grupo=null;
+  fuegos.forEach((f,i)=>{
+    const c=f.w?.current;
+    let viento="Sin datos de clima",datos="",giro=null;
+    if(c){
+      giro=(c.wind_direction_10m+180)%360;
+      viento="hacia el "+PUNTOS[Math.round(giro/45)%8];
+      datos=`<dl><div><dt>Viento</dt><dd>${Math.round(c.wind_speed_10m)} km/h</dd></div>
+      <div><dt>Dirección</dt><dd><span class="flecha" style="transform:rotate(${giro}deg)">⬆</span> ${viento}</dd></div>
+      <div><dt>Temperatura</dt><dd>${c.temperature_2m} °C</dd></div>
+      <div><dt>Humedad relativa</dt><dd>${c.relative_humidity_2m} %</dd></div></dl>
+      <p>Rachas de ${Math.round(c.wind_gusts_10m)} km/h. Dato de las ${esc(c.time.slice(11))}.</p>`
+      +(c.wind_speed_10m>=20?'<p class="alerta">Viento de 20 km/h o más: favorece la propagación.</p>':"");
+    }
+    if(f.trayecto!==grupo){
+      grupo=f.trayecto;region=null;
+      const g=document.createElement("h2");
+      g.textContent=grupo?"Alertados, recursos en trayecto":"En combate";
+      $("lista").append(g);
+    }
+    if(!yo&&f.region!==region){
+      region=f.region;
+      const t=document.createElement("h3");
+      t.className="region";
+      t.textContent="Región: "+region+" ("+fuegos.filter(x=>x.region===region&&x.trayecto===grupo).length+")";
+      $("lista").append(t);
+    }
+    const inicio="Comenzó: "+fecha(f.f_inicio,"UTC");
+    const act=f.EditDate?"Última edición del registro: "+fecha(f.EditDate,"America/Santiago"):"Última edición de la base de CONAF (todos los incendios): "+fecha(edicionCapa,"America/Santiago");
+    const ha=Number(f.sup_total)||0;
+    const el=document.createElement("article");
+    el.className=f.trayecto?"tray":"n"+f.nivel;
+    const id=f.id??f.ObjectId??f.nombre;
+    el.tabIndex=0;
+    el.innerHTML=`<details${abiertos.has(id)?" open":""}><summary><b>${esc(f.nombre||"Sin nombre")}</b><br>${esc(f.comuna)}, ${esc(f.region)}. ${ha.toLocaleString("es-CL")} ha. Severidad ${["baja","media","alta"][f.nivel-1]}${yo?". A "+Math.round(km(f))+" km en línea recta":""}</summary><p>${inicio}</p><p>${act}</p>${datos||"<p>"+viento+"</p>"}${pronostico(f.w)}</details>`;
+    const b=document.createElement("button");
+    b.textContent="Copiar reporte";
+    b.onclick=e=>{e.stopPropagation();mostrar(reporte(f))};
+    el.append(b);
+    el.firstChild.ontoggle=e=>e.target.open?abiertos.add(id):abiertos.delete(id);
+    $("lista").append(el);
+    if(!mapa)return;
+    if(ha>0)L.circle([f.lat,f.lon],{radius:Math.sqrt(ha*10000/Math.PI),color:"#d00000",fillColor:"#ff0000",fillOpacity:.35,weight:2}).addTo(capa);
+    if(c){
+      const largo=Math.max(1,c.wind_speed_10m*.15);
+      const punta=g=>[f.lat+largo/111*Math.cos(g*Math.PI/180),f.lon+largo/(111*Math.cos(f.lat*Math.PI/180))*Math.sin(g*Math.PI/180)];
+      L.polygon([[f.lat,f.lon],punta(giro-25),punta(giro),punta(giro+25)],{color:"#1565c0",weight:1,fillOpacity:.25,interactive:false}).addTo(capa);
+    }
+    const m=L.marker([f.lat,f.lon],{icon:L.divIcon({className:"",iconSize:[30,30],html:giro===null?`<div class="icono" data-n="${f.nivel}" data-t="${f.trayecto}">●</div>`:`<div class="icono" data-n="${f.nivel}" data-t="${f.trayecto}" style="transform:rotate(${giro}deg)">⬆</div>`})})
+      .bindPopup(`<b>${esc(f.nombre)}</b><br>${esc(f.region)}<br>${ha.toLocaleString("es-CL")} ha<br>${inicio}<br>${act}<br>${c?`Viento ${viento}, ${Math.round(c.wind_speed_10m)} km/h<br>${c.temperature_2m} °C, humedad ${c.relative_humidity_2m} %`:viento}`).addTo(capa);
+    el.onclick=()=>{mapa.setView([f.lat,f.lon],11);m.openPopup()};
+    puntos.push([f.lat,f.lon]);
+  });
+  if(puntos.length&&!encuadrado){mapa.fitBounds(puntos,{padding:[40,40],maxZoom:10});encuadrado=true}
+}
+$("btn").onclick=actualizar;
+$("general").onclick=()=>mostrar(general());
+$("cerrar").onclick=()=>$("dlg").close();
+$("copiar").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("texto").value)}
+  catch(e){$("texto").select();if(!document.execCommand("copy")){$("copiar").textContent="Cópialo a mano";return}}
+  $("copiar").textContent="Copiado";
+};
+for(const i of ["buscar","freg","ftam"])$(i).oninput=()=>{encuadrado=false;filtrar()};
+$("cerca").onclick=()=>{
+  if(!navigator.geolocation)return alert("Tu navegador no permite ubicarte.");
+  navigator.geolocation.getCurrentPosition(p=>{yo=[p.coords.latitude,p.coords.longitude];filtrar()},()=>alert("No se pudo obtener tu ubicación."));
+};
+const tema=t=>document.documentElement.dataset.theme=t;
+let guardado;try{guardado=localStorage.getItem("tema")}catch(e){}
+tema(guardado||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"));
+$("tema").onclick=()=>{const t=document.documentElement.dataset.theme==="dark"?"light":"dark";tema(t);try{localStorage.setItem("tema",t)}catch(e){}};
+actualizar();
+setInterval(actualizar,300000);
+</script>
+</body>
+</html>
